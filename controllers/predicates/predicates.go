@@ -1,4 +1,4 @@
-// Package controllers provide Kubernetes controller implementations for managing
+// Package predicates provide Kubernetes controller implementations for managing
 // PersistentVolumeClaims, Deployments, StatefulSets, and VolumeSnapshots.
 // This file contains predicate functions that filter Kubernetes events to determine
 // which resources should trigger reconciliation loops.
@@ -53,139 +53,67 @@ func hasRequiredConfigs(obj client.Object) bool {
 	return slices.Contains(storageClassSeq, *pvc.Spec.StorageClassName)
 }
 
-// DeploymentPredicate returns a predicate that filters Deployment events for reconciliation.
-// It triggers reconciliation when:
-//   - A Deployment is created with the migration annotation
-//   - A Deployment's migration annotation changes
-//   - A Deployment's volumes specification changes
-//
-// Delete and Generic events are ignored and do not trigger reconciliation.
+// newPredicate builds a predicate that reacts only to Create and Update events;
+// Delete and Generic events never trigger reconciliation.
+func newPredicate(create func(client.Object) bool, update func(old, new client.Object) bool) predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return create(e.Object) },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return update(e.ObjectOld, e.ObjectNew) },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+func hasAnnotation(obj client.Object) bool {
+	_, ok := obj.GetAnnotations()[AnnotationKEY]
+	return ok
+}
+
+func annotationChanged(old, new client.Object) bool {
+	return old.GetAnnotations()[AnnotationKEY] != new.GetAnnotations()[AnnotationKEY]
+}
+
+// DeploymentPredicate triggers reconciliation when a Deployment is created with the
+// migration annotation, or when its migration annotation or volumes change.
 func DeploymentPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			// Only reconcile if the deployment has the annotation
-			if _, ok := e.Object.GetAnnotations()[AnnotationKEY]; ok {
-				return true
-			}
-			return false
-		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			if e.ObjectOld.GetAnnotations()[AnnotationKEY] != e.ObjectNew.GetAnnotations()[AnnotationKEY] {
-				return true
-			}
-
-			oldDeploy, okOld := e.ObjectOld.(*appv1.Deployment)
-			newDeploy, okNew := e.ObjectNew.(*appv1.Deployment)
-
-			if !okOld || !okNew {
-				return false
-			}
-
-			oldVolumes := oldDeploy.Spec.Template.Spec.Volumes
-			newVolumes := newDeploy.Spec.Template.Spec.Volumes
-
-			// If the volumes have changed, return true to trigger the reconciling.
-			return !reflect.DeepEqual(oldVolumes, newVolumes)
-		},
-		DeleteFunc: func(e event.DeleteEvent) bool {
-			return false
-		},
-		GenericFunc: func(e event.GenericEvent) bool {
-			return false
-		},
-	}
+	return newPredicate(hasAnnotation, func(old, new client.Object) bool {
+		if annotationChanged(old, new) {
+			return true
+		}
+		o, okOld := old.(*appv1.Deployment)
+		n, okNew := new.(*appv1.Deployment)
+		return okOld && okNew && !reflect.DeepEqual(o.Spec.Template.Spec.Volumes, n.Spec.Template.Spec.Volumes)
+	})
 }
 
-// PVCPredicate returns a predicate that filters PersistentVolumeClaim events for reconciliation.
-// It triggers reconciliation when:
-//   - A PVC is created with the migration annotation and matches the required storage class configuration
-//   - A PVC's migration annotation changes, and the new state matches the required storage class configuration
-//
-// Delete and Generic events are ignored and do not trigger reconciliation.
+// PVCPredicate triggers reconciliation when a PVC is created with the migration
+// annotation, or the annotation changes, and the PVC matches the configured old storage classes.
 func PVCPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			if _, ok := e.Object.GetAnnotations()[AnnotationKEY]; ok {
-				return hasRequiredConfigs(e.Object)
-			}
-			return false
-		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			if e.ObjectOld.GetAnnotations()[AnnotationKEY] != e.ObjectNew.GetAnnotations()[AnnotationKEY] {
-				return hasRequiredConfigs(e.ObjectNew)
-			}
-			return false
-		},
-		DeleteFunc: func(e event.DeleteEvent) bool {
-			return false
-		},
-		GenericFunc: func(e event.GenericEvent) bool {
-			return false
-		},
-	}
+	return newPredicate(
+		func(obj client.Object) bool { return hasAnnotation(obj) && hasRequiredConfigs(obj) },
+		func(old, new client.Object) bool { return annotationChanged(old, new) && hasRequiredConfigs(new) },
+	)
 }
 
-// SnapshotPredicate returns a predicate that filters VolumeSnapshot events for reconciliation.
-// It triggers reconciliation when:
-//   - A VolumeSnapshot is created with the migration annotation
-//   - A VolumeSnapshot's migration annotation changes
-//
-// Delete and Generic events are ignored and do not trigger reconciliation.
+// SnapshotPredicate triggers reconciliation when a VolumeSnapshot is created with the
+// migration annotation or when that annotation changes.
 func SnapshotPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			_, ok := e.Object.GetAnnotations()[AnnotationKEY]
-			return ok
-		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetAnnotations()[AnnotationKEY] != e.ObjectNew.GetAnnotations()[AnnotationKEY]
-		},
-		DeleteFunc: func(e event.DeleteEvent) bool {
-			return false
-		},
-		GenericFunc: func(e event.GenericEvent) bool {
-			return false
-		},
-	}
+	return newPredicate(hasAnnotation, annotationChanged)
 }
 
-// StsPredicate returns a predicate that filters StatefulSet events for reconciliation.
-// It triggers reconciliation when a StatefulSet is created with the migration
-// annotation or when that annotation changes. Delete and Generic events are ignored.
+// StsPredicate triggers reconciliation when a StatefulSet is created with the migration
+// annotation, or when its annotation, replica count (increase) or volume claim templates change.
 func StsPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			if _, ok := e.Object.GetAnnotations()[AnnotationKEY]; ok {
-				return true
-			}
+	return newPredicate(hasAnnotation, func(old, new client.Object) bool {
+		if annotationChanged(old, new) {
+			return true
+		}
+		o, okOld := old.(*appv1.StatefulSet)
+		n, okNew := new.(*appv1.StatefulSet)
+		if !okOld || !okNew {
 			return false
-		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			if e.ObjectOld.GetAnnotations()[AnnotationKEY] != e.ObjectNew.GetAnnotations()[AnnotationKEY] {
-				return true
-			}
-			oldSTS, okOld := e.ObjectOld.(*appv1.StatefulSet)
-			newSTS, okNew := e.ObjectNew.(*appv1.StatefulSet)
-
-			if !okOld || !okNew {
-				return false
-			}
-
-			if int(*oldSTS.Spec.Replicas) < int(*newSTS.Spec.Replicas) {
-				return true
-			}
-
-			oldVolumes := oldSTS.Spec.VolumeClaimTemplates
-			newVolumes := newSTS.Spec.VolumeClaimTemplates
-
-			// If the volumes have changed, return true to trigger the reconciling.
-			return !reflect.DeepEqual(oldVolumes, newVolumes)
-		},
-		DeleteFunc: func(e event.DeleteEvent) bool {
-			return false
-		},
-		GenericFunc: func(e event.GenericEvent) bool {
-			return false
-		},
-	}
+		}
+		return *o.Spec.Replicas < *n.Spec.Replicas ||
+			!reflect.DeepEqual(o.Spec.VolumeClaimTemplates, n.Spec.VolumeClaimTemplates)
+	})
 }
