@@ -7,7 +7,7 @@ import (
 	"os"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
-	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -68,8 +68,8 @@ func (r *PVCController) CreateSnapshotForPVC(ctx context.Context, pvc *v1.Persis
 			Name:      pvc.Name + "-snapshot",
 			Namespace: pvc.Namespace,
 			Annotations: map[string]string{
-				AnnotationKEY:    "enabled",
-				PVCAnnotationKey: string(pvcYaml),
+				constants.AnnotationKEY:    "enabled",
+				constants.PVCAnnotationKey: string(pvcYaml),
 			},
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
@@ -104,7 +104,7 @@ returnError:
 //   - Unable to get the fresh PVC object
 //   - Unable to update the PVC annotation after snapshot completion
 func (r *PVCController) WaitForSnapshotCompletion(ctx context.Context, pvc *v1.PersistentVolumeClaim) error {
-	if value, exists := pvc.Annotations[AnnotationKEY]; exists && value != "snapshot-in-progress" {
+	if value, exists := pvc.Annotations[constants.AnnotationKEY]; exists && value != "snapshot-in-progress" {
 		return nil
 	}
 	logger := log.FromContext(ctx)
@@ -131,7 +131,7 @@ func (r *PVCController) WaitForSnapshotCompletion(ctx context.Context, pvc *v1.P
 	if freshPVC.Annotations == nil {
 		freshPVC.Annotations = make(map[string]string)
 	}
-	freshPVC.Annotations[AnnotationKEY] = SnapshotCompleted
+	freshPVC.Annotations[constants.AnnotationKEY] = SnapshotCompleted
 	return r.Update(ctx, &freshPVC)
 }
 

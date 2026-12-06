@@ -6,7 +6,7 @@ import (
 	"time"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
-	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,7 +48,7 @@ func (r *SnapshotController) UpdateAnnotation(
 		return nil
 	}
 	ensureAnnotations(snapshot)
-	snapshot.Annotations[AnnotationKEY] = value
+	snapshot.Annotations[constants.AnnotationKEY] = value
 	return r.Update(ctx, snapshot)
 }
 
@@ -71,8 +71,8 @@ func (r *SnapshotController) Reconcile(ctx context.Context,
 		goto returnResult
 	}
 
-	switch snapshot.Annotations[AnnotationKEY] {
-	case Enabled:
+	switch snapshot.Annotations[constants.AnnotationKEY] {
+	case constants.Enabled:
 		if !SnapshotAvailable(&snapshot) {
 			result.RequeueAfter = 60 * time.Second
 			return result, nil

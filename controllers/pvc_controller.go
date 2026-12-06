@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -60,12 +60,12 @@ var _ reconcile.Reconciler = &PVCController{}
 // Returns an error if the update operation fails, nil otherwise.
 func (r *PVCController) ReconcilePVC(ctx context.Context, pvc *v1.PersistentVolumeClaim) error {
 	logger := log.FromContext(ctx)
-	if value, exists := pvc.Annotations[AnnotationKEY]; exists && value != SnapshotCompleted {
+	if value, exists := pvc.Annotations[constants.AnnotationKEY]; exists && value != SnapshotCompleted {
 		return nil
 	}
 
 	pvc.Name = pvc.Name + "-migrated"
-	pvc.Annotations[AnnotationKEY] = "renamed"
+	pvc.Annotations[constants.AnnotationKEY] = "renamed"
 	logger.Info("Renaming PVC", "pvc", pvc.Name)
 	err := r.Update(ctx, pvc)
 	return err
@@ -114,8 +114,8 @@ func (r *PVCController) Reconcile(ctx context.Context, request reconcile.Request
 		goto returnResult
 	}
 
-	switch pvc.Annotations[AnnotationKEY] {
-	case Enabled:
+	switch pvc.Annotations[constants.AnnotationKEY] {
+	case constants.Enabled:
 		err = r.CreateSnapshotForPVC(ctx, &pvc)
 		if err == nil {
 			message = "Snapshot created"
@@ -147,13 +147,14 @@ returnResult:
 		result.RequeueAfter = time.Minute
 	} else {
 		if annotationValue != "" {
-			logger.Info("Updating PVC annotation", "pvc", pvc.Name, "annotation", AnnotationKEY, "value", annotationValue)
+			logger.Info("Updating PVC annotation", "pvc", pvc.Name,
+				"annotation", constants.AnnotationKEY, "value", annotationValue)
 			if err := r.APIReader.Get(ctx, request.NamespacedName, &pvc); err != nil {
 				err = client.IgnoreNotFound(err)
 				return result, err
 			}
 			ensureAnnotations(&pvc)
-			pvc.Annotations[AnnotationKEY] = annotationValue
+			pvc.Annotations[constants.AnnotationKEY] = annotationValue
 			err = r.Update(ctx, &pvc)
 		}
 	}

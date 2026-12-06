@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
-	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,10 +35,10 @@ func enablePVCMigration(ctx context.Context, reader client.Reader, writer client
 	if pvc.Annotations == nil {
 		pvc.Annotations = make(map[string]string)
 	}
-	if _, exists := pvc.Annotations[AnnotationKEY]; exists {
+	if _, exists := pvc.Annotations[constants.AnnotationKEY]; exists {
 		return nil
 	}
-	pvc.Annotations[AnnotationKEY] = Enabled
+	pvc.Annotations[constants.AnnotationKEY] = constants.Enabled
 	return writer.Update(ctx, &pvc)
 }
 
@@ -63,7 +63,8 @@ func IsPVCINOLDStorageClass(ctx context.Context, apiReader client.Reader, pvcNam
 		return false
 	}
 	for scName := range strings.SplitSeq(oldStorageClasses, ",") {
-		if strings.TrimSpace(scName) == *pvc.Spec.StorageClassName && pvc.Annotations[AnnotationKEY] != Enabled {
+		if strings.TrimSpace(scName) == *pvc.Spec.StorageClassName &&
+			pvc.Annotations[constants.AnnotationKEY] != constants.Enabled {
 			logger.Info("PVC is in the old storage class", "pvc", pvcNamespacedName.Name)
 			return true
 		}
@@ -86,7 +87,7 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 	}
 
 	// Check if PVC already exists
-	err = yaml.Unmarshal([]byte(snapshot.Annotations[PVCAnnotationKey]), &oldPVCObject)
+	err = yaml.Unmarshal([]byte(snapshot.Annotations[constants.PVCAnnotationKey]), &oldPVCObject)
 	if err != nil {
 		return err
 	}
@@ -121,7 +122,7 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 	if newPVCObjectMetadata.Annotations == nil {
 		newPVCObjectMetadata.Annotations = make(map[string]string)
 	}
-	newPVCObjectMetadata.Annotations[AnnotationKEY] = Enabled
+	newPVCObjectMetadata.Annotations[constants.AnnotationKEY] = constants.Enabled
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bind-completed")
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bound-by-controller")
 	delete(newPVCObjectMetadata.Annotations, "volume.beta.kubernetes.io/storage-provisioner")

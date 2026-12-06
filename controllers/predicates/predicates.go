@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	appv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -65,12 +65,12 @@ func newPredicate(update func(old, new client.Object) bool) predicate.Predicate 
 }
 
 func hasAnnotation(obj client.Object) bool {
-	_, ok := obj.GetAnnotations()[AnnotationKEY]
+	_, ok := obj.GetAnnotations()[constants.AnnotationKEY]
 	return ok
 }
 
 func annotationChanged(old, new client.Object) bool {
-	return old.GetAnnotations()[AnnotationKEY] != new.GetAnnotations()[AnnotationKEY]
+	return old.GetAnnotations()[constants.AnnotationKEY] != new.GetAnnotations()[constants.AnnotationKEY]
 }
 
 // DeploymentPredicate triggers reconciliation when a Deployment is created with the
