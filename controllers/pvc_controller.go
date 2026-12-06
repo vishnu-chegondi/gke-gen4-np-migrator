@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"time"
 
+	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -173,6 +175,6 @@ func (r *PVCController) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.PersistentVolumeClaim{}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-		WithEventFilter(PVCPredicate()).
+		WithEventFilter(predicates.PVCPredicate()).
 		Complete(r)
 }

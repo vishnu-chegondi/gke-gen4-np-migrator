@@ -2,7 +2,7 @@
 // PersistentVolumeClaims, Deployments, StatefulSets, and VolumeSnapshots.
 // This file contains predicate functions that filter Kubernetes events to determine
 // which resources should trigger reconciliation loops.
-package controllers
+package predicates
 
 import (
 	"os"
@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	appv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"

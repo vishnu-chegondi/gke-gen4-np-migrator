@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -16,15 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-)
-
-const (
-	AnnotationKEY        = "gke.gen4.np.codeamenity.in/migrate"
-	ReplicaAnnotationKey = "gke.gen4.np.codeamenity.in/replica"
-	Enabled              = "enabled"
-	MigrationInProgress  = "migration-in-progress"
-	Migrated             = "migrated"
-	Progress             = "progress"
 )
 
 // DeploymentController reconciles Deployment objects to manage storage class migrations
@@ -368,6 +361,6 @@ func (r *DeploymentController) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.Deployment{}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-		WithEventFilter(DeploymentPredicate()).
+		WithEventFilter(predicates.DeploymentPredicate()).
 		Complete(r)
 }

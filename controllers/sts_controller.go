@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -275,6 +277,6 @@ ReturnResult:
 func (r *StsController) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.StatefulSet{}).
-		WithEventFilter(StsPredicate()).
+		WithEventFilter(predicates.StsPredicate()).
 		Complete(r)
 }

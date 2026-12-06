@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	. "github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,9 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 )
-
-// PVCAnnotationKey is the annotation key used to store PVC metadata in VolumeSnapshot objects.
-const PVCAnnotationKey = "gke.gen4.np.codeamenity.in/pvc"
 
 func ensureAnnotations(obj metav1.Object) {
 	if obj.GetAnnotations() == nil {
