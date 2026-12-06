@@ -3,7 +3,6 @@ package controllers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
@@ -31,65 +30,46 @@ var errSnapshotNotReady = errors.New("snapshot is not ready")
 //   - VOLUME_SNAPHOT_CLASS environment variable is not set
 //   - PVC metadata cannot be marshaled to YAML
 //   - Snapshot creation fails
-func (r *PVCController) CreateSnapshotForPVC(ctx context.Context, pvc *v1.PersistentVolumeClaim) (err error) {
+func (r *PVCController) CreateSnapshotForPVC(ctx context.Context, pvc *v1.PersistentVolumeClaim) error {
 	logger := log.FromContext(ctx)
-	var newSnapshotClass string
-	var snapshotObjectKey types.NamespacedName
-	var pvcYaml []byte
-	var snapshot snapshotv1.VolumeSnapshot
-
-	newSnapshotClass = os.Getenv("VOLUME_SNAPHOT_CLASS")
-	if newSnapshotClass == "" {
+	snapshotClass := os.Getenv("VOLUME_SNAPHOT_CLASS")
+	if snapshotClass == "" {
 		logger.Error(nil, "VOLUME_SNAPHOT_CLASS environment variable is not set")
-		return fmt.Errorf("VOLUME_SNAPHOT_CLASS environment variable is not set")
+		return errors.New("VOLUME_SNAPHOT_CLASS environment variable is not set")
 	}
 
-	snapshotObjectKey = types.NamespacedName{
-		Namespace: pvc.Namespace,
-		Name:      pvc.Name + "-snapshot",
+	key := types.NamespacedName{Namespace: pvc.Namespace, Name: pvc.Name + "-snapshot"}
+	if err := r.APIReader.Get(ctx, key, &snapshotv1.VolumeSnapshot{}); err != nil {
+		if err = r.createSnapshot(ctx, pvc, key, snapshotClass); err != nil {
+			logger.Error(err, "Error creating snapshot")
+			return err
+		}
 	}
+	logger.Info("Snapshot created", "snapshot", key)
+	return nil
+}
 
-	err = r.APIReader.Get(ctx, snapshotObjectKey, &snapshotv1.VolumeSnapshot{})
-	if err == nil {
-		goto returnError
-	}
-
-	pvcYaml, err = yaml.Marshal(pvc)
+func (r *PVCController) createSnapshot(ctx context.Context, pvc *v1.PersistentVolumeClaim,
+	key types.NamespacedName, snapshotClass string,
+) error {
+	pvcYaml, err := yaml.Marshal(pvc)
 	if err != nil {
-		goto returnError
+		return err
 	}
-
-	snapshot = snapshotv1.VolumeSnapshot{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "VolumeSnapshot",
-			APIVersion: "snapshot.storage.k8s.io/v1",
-		},
+	return r.Create(ctx, &snapshotv1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      pvc.Name + "-snapshot",
-			Namespace: pvc.Namespace,
+			Name:      key.Name,
+			Namespace: key.Namespace,
 			Annotations: map[string]string{
-				constants.AnnotationKEY:    "enabled",
+				constants.AnnotationKEY:    constants.Enabled,
 				constants.PVCAnnotationKey: string(pvcYaml),
 			},
 		},
 		Spec: snapshotv1.VolumeSnapshotSpec{
-			Source: snapshotv1.VolumeSnapshotSource{
-				PersistentVolumeClaimName: &pvc.Name,
-			},
-			VolumeSnapshotClassName: new(newSnapshotClass),
+			Source:                  snapshotv1.VolumeSnapshotSource{PersistentVolumeClaimName: &pvc.Name},
+			VolumeSnapshotClassName: &snapshotClass,
 		},
-	}
-
-	err = r.Create(ctx, &snapshot)
-	goto returnError
-
-returnError:
-	if err != nil {
-		logger.Error(err, "Error creating snapshot")
-	} else {
-		logger.Info("Snapshot created", "snapshot", snapshotObjectKey)
-	}
-	return err
+	})
 }
 
 // WaitForSnapshotCompletion checks the VolumeSnapshot associated with a PVC once.
@@ -128,9 +108,7 @@ func (r *PVCController) WaitForSnapshotCompletion(ctx context.Context, pvc *v1.P
 	if err := r.APIReader.Get(ctx, pvcNamespacedName, &freshPVC); err != nil {
 		return err
 	}
-	if freshPVC.Annotations == nil {
-		freshPVC.Annotations = make(map[string]string)
-	}
+	ensureAnnotations(&freshPVC)
 	freshPVC.Annotations[constants.AnnotationKEY] = SnapshotCompleted
 	return r.Update(ctx, &freshPVC)
 }

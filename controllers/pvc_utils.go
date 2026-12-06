@@ -25,21 +25,28 @@ func ensureAnnotations(obj metav1.Object) {
 	}
 }
 
-// enablePVCMigration requests migration for a PVC using only the client operations
-// this behavior needs, keeping it independent from either workload controller.
-func enablePVCMigration(ctx context.Context, reader client.Reader, writer client.Writer, key client.ObjectKey) error {
+// enableOldClassPVC marks the PVC for migration when its storage class is in the
+// comma-separated classes list and it has no migration annotation yet. It returns
+// an error if the PVC cannot be read or updated.
+func enableOldClassPVC(ctx context.Context, reader client.Reader, writer client.Writer,
+	key client.ObjectKey, classes string,
+) error {
 	var pvc v1.PersistentVolumeClaim
 	if err := reader.Get(ctx, key, &pvc); err != nil {
 		return err
 	}
-	if pvc.Annotations == nil {
-		pvc.Annotations = make(map[string]string)
-	}
-	if _, exists := pvc.Annotations[constants.AnnotationKEY]; exists {
+	if _, exists := pvc.Annotations[constants.AnnotationKEY]; exists || pvc.Spec.StorageClassName == nil {
 		return nil
 	}
-	pvc.Annotations[constants.AnnotationKEY] = constants.Enabled
-	return writer.Update(ctx, &pvc)
+	for sc := range strings.SplitSeq(classes, ",") {
+		if strings.TrimSpace(sc) == *pvc.Spec.StorageClassName {
+			log.FromContext(ctx).Info("Adding annotation to PVC", "pvc", key)
+			ensureAnnotations(&pvc)
+			pvc.Annotations[constants.AnnotationKEY] = constants.Enabled
+			return writer.Update(ctx, &pvc)
+		}
+	}
+	return nil
 }
 
 // IsPVCINOLDStorageClass reports whether the named PVC should be treated as
@@ -119,9 +126,7 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 	newPVCObjectMetadata.ResourceVersion = ""
 	newPVCObjectMetadata.UID = ""
 	newPVCObjectMetadata.CreationTimestamp = metav1.Time{}
-	if newPVCObjectMetadata.Annotations == nil {
-		newPVCObjectMetadata.Annotations = make(map[string]string)
-	}
+	ensureAnnotations(newPVCObjectMetadata)
 	newPVCObjectMetadata.Annotations[constants.AnnotationKEY] = constants.Enabled
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bind-completed")
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bound-by-controller")
@@ -135,10 +140,6 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 		Spec:       *newSpec,
 	}
 
-	logger.Info("Creating new PVC", "pvc", newPVC)
-	err = r.Create(ctx, &newPVC)
-	if err != nil {
-		return err
-	}
-	return nil
+	logger.Info("Creating new PVC", "pvc", newPVC.Name)
+	return r.Create(ctx, &newPVC)
 }

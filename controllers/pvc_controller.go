@@ -49,44 +49,6 @@ type PVCController struct {
 
 var _ reconcile.Reconciler = &PVCController{}
 
-// ReconcilePVC handles the renaming and annotation update of a PersistentVolumeClaim
-// during the migration process. It only processes PVCs that have completed the snapshot
-// phase (annotation value is SnapshotCompleted or doesn't exist).
-//
-// Parameters:
-//   - ctx: Context for the operation
-//   - pvc: The PersistentVolumeClaim to reconcile
-//
-// Returns an error if the update operation fails, nil otherwise.
-func (r *PVCController) ReconcilePVC(ctx context.Context, pvc *v1.PersistentVolumeClaim) error {
-	logger := log.FromContext(ctx)
-	if value, exists := pvc.Annotations[constants.AnnotationKEY]; exists && value != SnapshotCompleted {
-		return nil
-	}
-
-	pvc.Name = pvc.Name + "-migrated"
-	pvc.Annotations[constants.AnnotationKEY] = "renamed"
-	logger.Info("Renaming PVC", "pvc", pvc.Name)
-	err := r.Update(ctx, pvc)
-	return err
-}
-
-// DeletePVC removes a PersistentVolumeClaim from the cluster after the migration
-// process has completed. This is typically called after a snapshot has been successfully
-// created and the new PVC has been provisioned.
-//
-// Parameters:
-//   - ctx: Context for the operation
-//   - pvc: The PersistentVolumeClaim to delete
-//
-// Returns an error if the deletion fails, nil otherwise.
-func (r *PVCController) DeletePVC(ctx context.Context, pvc *v1.PersistentVolumeClaim) (err error) {
-	logger := log.FromContext(ctx)
-	logger.Info("Deleting PVC", "pvc", pvc.Name)
-	err = r.Delete(ctx, pvc)
-	return err
-}
-
 // +kubebuilder:rbac:groups=v1,resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile manages the PVC migration lifecycle through a state machine based on annotation values.
@@ -134,8 +96,8 @@ func (r *PVCController) Reconcile(ctx context.Context, request reconcile.Request
 		}
 		goto returnResult
 	case SnapshotCompleted:
-		err = r.DeletePVC(ctx, &pvc)
-		err = client.IgnoreNotFound(err)
+		logger.Info("Deleting PVC", "pvc", pvc.Name)
+		err = client.IgnoreNotFound(r.Delete(ctx, &pvc))
 		message = "PVC deleted"
 		annotationValue = ""
 		goto returnResult

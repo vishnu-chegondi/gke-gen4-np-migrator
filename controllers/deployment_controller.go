@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -120,21 +118,11 @@ func (r *DeploymentController) ScaleDownDeployment(ctx context.Context, deployme
 	deployment.Spec.Replicas = new(int32)
 
 	logger.Info("Updating the tolerations to be added to the deployment")
-	currentTOLERATIONS := deployment.Spec.Template.Spec.Tolerations
-	tolerationSTRING := os.Getenv("TOLERATIONS")
-	if tolerationSTRING == "" {
-		logger.Error(nil, "TOLERATIONS environment variable is not set")
-		return fmt.Errorf("TOLERATIONS environment variable is not set")
-	}
-
-	tolerationOBJECTS, err := GetTolerationObject(tolerationSTRING)
-	if err != nil {
+	if err := addTolerations(&deployment.Spec.Template.Spec); err != nil {
+		logger.Error(err, "Failed to add tolerations")
 		return err
 	}
-	currentTOLERATIONS = append(currentTOLERATIONS, tolerationOBJECTS...)
-	deployment.Spec.Template.Spec.Tolerations = currentTOLERATIONS
-	err = r.Update(ctx, deployment)
-	return err
+	return r.Update(ctx, deployment)
 }
 
 // ScaleUpDeployment restores a deployment to its original replica count after migration completes.
@@ -190,21 +178,9 @@ func (r *DeploymentController) UpdateVolumeAnnotations(ctx context.Context, depl
 	logger.Info("Updating the volume annotations")
 	for _, volume := range deployment.Spec.Template.Spec.Volumes {
 		if volume.PersistentVolumeClaim != nil {
-			pvcObjectKey := client.ObjectKey{Name: volume.PersistentVolumeClaim.ClaimName, Namespace: deployment.Namespace}
-			var pvc corev1.PersistentVolumeClaim
-			if err := r.APIReader.Get(ctx, pvcObjectKey, &pvc); err != nil {
+			key := client.ObjectKey{Name: volume.PersistentVolumeClaim.ClaimName, Namespace: deployment.Namespace}
+			if err := enableOldClassPVC(ctx, r.APIReader, r.Client, key, storageClassNames); err != nil {
 				return err
-			}
-			for scName := range strings.SplitSeq(storageClassNames, ",") {
-				if pvc.Spec.StorageClassName != nil && strings.TrimSpace(scName) == *pvc.Spec.StorageClassName {
-					if _, exists := pvc.Annotations[constants.AnnotationKEY]; !exists {
-						logger.Info("Adding annotation to PVC", "pvc", pvcObjectKey)
-						if err := enablePVCMigration(ctx, r.APIReader, r.Client, pvcObjectKey); err != nil {
-							return err
-						}
-						break
-					}
-				}
 			}
 		}
 	}

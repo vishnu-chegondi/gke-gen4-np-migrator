@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -97,20 +95,11 @@ func (r *StsController) ScaleDownSTS(ctx context.Context, sts *v1.StatefulSet) e
 	sts.Spec.Replicas = new(int32(0))
 
 	logger.Info("Updating the tolerations to be added to the stateful set")
-	currentTOLERATIONS := sts.Spec.Template.Spec.Tolerations
-	tolerationSTRING := os.Getenv("TOLERATIONS")
-	if tolerationSTRING == "" {
-		logger.Error(nil, "TOLERATIONS environment variable is not set")
-		return fmt.Errorf("TOLERATIONS environment variable is not set")
-	}
-	tolerationOBJECTS, err := GetTolerationObject(tolerationSTRING)
-	if err != nil {
+	if err := addTolerations(&sts.Spec.Template.Spec); err != nil {
+		logger.Error(err, "Failed to add tolerations")
 		return err
 	}
-	currentTOLERATIONS = append(currentTOLERATIONS, tolerationOBJECTS...)
-	sts.Spec.Template.Spec.Tolerations = currentTOLERATIONS
-	err = r.Update(ctx, sts)
-	return err
+	return r.Update(ctx, sts)
 }
 
 // UpdateVolumeAnnotations adds migration annotations to PVCs that use old storage classes.
@@ -125,28 +114,13 @@ func (r *StsController) UpdateVolumeAnnotations(ctx context.Context, sts *v1.Sta
 		logger.Error(nil, "OLD_STORAGE_CLASSES environment variable is not set")
 		return fmt.Errorf("OLD_STORAGE_CLASSES environment variable is not set")
 	}
-	// Further logic to update volume annotations based on storageClassNames
 	logger.Info("Updating the volume annotations")
 	for _, volume := range sts.Spec.VolumeClaimTemplates {
 		replicaCount := GetSTSReplicaCount(sts)
 		for i := range replicaCount {
-			var pvc corev1.PersistentVolumeClaim
-
-			volumeName := fmt.Sprintf("%s-%s-%d", volume.Name, sts.Name, i)
-			pvcObjectKey := client.ObjectKey{Name: volumeName, Namespace: sts.Namespace}
-			if err := r.APIReader.Get(ctx, pvcObjectKey, &pvc); err != nil {
+			key := client.ObjectKey{Name: fmt.Sprintf("%s-%s-%d", volume.Name, sts.Name, i), Namespace: sts.Namespace}
+			if err := enableOldClassPVC(ctx, r.APIReader, r.Client, key, storageClassNames); err != nil {
 				return err
-			}
-			for scName := range strings.SplitSeq(storageClassNames, ",") {
-				if pvc.Spec.StorageClassName != nil && strings.TrimSpace(scName) == *pvc.Spec.StorageClassName {
-					if _, exists := pvc.Annotations[constants.AnnotationKEY]; !exists {
-						logger.Info("Adding annotation to PVC", "pvc", pvcObjectKey)
-						if err := enablePVCMigration(ctx, r.APIReader, r.Client, pvcObjectKey); err != nil {
-							return err
-						}
-						break
-					}
-				}
 			}
 		}
 	}
