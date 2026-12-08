@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,7 +44,7 @@ func GetSTSReplicaCount(sts *v1.StatefulSet) int32 {
 		return *sts.Spec.Replicas
 	}
 
-	if val, ok := sts.Annotations[ReplicaAnnotationKey]; ok {
+	if val, ok := sts.Annotations[constants.ReplicaAnnotationKey]; ok {
 		if intVal, err := strconv.Atoi(val); err == nil {
 			return int32(intVal)
 		}
@@ -88,27 +88,18 @@ func (r *StsController) ScaleDownSTS(ctx context.Context, sts *v1.StatefulSet) e
 	if sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 {
 		logger.Info("Updating the replicated annotation if replica count is greater than 0")
 		ensureAnnotations(sts)
-		sts.Annotations[ReplicaAnnotationKey] = fmt.Sprintf("%d", *sts.Spec.Replicas)
+		sts.Annotations[constants.ReplicaAnnotationKey] = fmt.Sprintf("%d", *sts.Spec.Replicas)
 	}
 
 	logger.Info("Scaling down the StatefulSet")
 	sts.Spec.Replicas = new(int32(0))
 
 	logger.Info("Updating the tolerations to be added to the stateful set")
-	currentTOLERATIONS := sts.Spec.Template.Spec.Tolerations
-	tolerationSTRING := os.Getenv("TOLERATIONS")
-	if tolerationSTRING == "" {
-		logger.Error(nil, "TOLERATIONS environment variable is not set")
-		return fmt.Errorf("TOLERATIONS environment variable is not set")
-	}
-	tolerationOBJECTS, err := GetTolerationObject(tolerationSTRING)
-	if err != nil {
+	if err := addTolerations(&sts.Spec.Template.Spec); err != nil {
+		logger.Error(err, "Failed to add tolerations")
 		return err
 	}
-	currentTOLERATIONS = append(currentTOLERATIONS, tolerationOBJECTS...)
-	sts.Spec.Template.Spec.Tolerations = currentTOLERATIONS
-	err = r.Update(ctx, sts)
-	return err
+	return r.Update(ctx, sts)
 }
 
 // UpdateVolumeAnnotations adds migration annotations to PVCs that use old storage classes.
@@ -123,28 +114,13 @@ func (r *StsController) UpdateVolumeAnnotations(ctx context.Context, sts *v1.Sta
 		logger.Error(nil, "OLD_STORAGE_CLASSES environment variable is not set")
 		return fmt.Errorf("OLD_STORAGE_CLASSES environment variable is not set")
 	}
-	// Further logic to update volume annotations based on storageClassNames
 	logger.Info("Updating the volume annotations")
 	for _, volume := range sts.Spec.VolumeClaimTemplates {
 		replicaCount := GetSTSReplicaCount(sts)
 		for i := range replicaCount {
-			var pvc corev1.PersistentVolumeClaim
-
-			volumeName := fmt.Sprintf("%s-%s-%d", volume.Name, sts.Name, i)
-			pvcObjectKey := client.ObjectKey{Name: volumeName, Namespace: sts.Namespace}
-			if err := r.APIReader.Get(ctx, pvcObjectKey, &pvc); err != nil {
+			key := client.ObjectKey{Name: fmt.Sprintf("%s-%s-%d", volume.Name, sts.Name, i), Namespace: sts.Namespace}
+			if err := enableOldClassPVC(ctx, r.APIReader, r.Client, key, storageClassNames); err != nil {
 				return err
-			}
-			for scName := range strings.SplitSeq(storageClassNames, ",") {
-				if pvc.Spec.StorageClassName != nil && strings.TrimSpace(scName) == *pvc.Spec.StorageClassName {
-					if _, exists := pvc.Annotations[AnnotationKEY]; !exists {
-						logger.Info("Adding annotation to PVC", "pvc", pvcObjectKey)
-						if err := enablePVCMigration(ctx, r.APIReader, r.Client, pvcObjectKey); err != nil {
-							return err
-						}
-						break
-					}
-				}
 			}
 		}
 	}
@@ -172,7 +148,7 @@ func (r *StsController) WaitForVolumeMigration(ctx context.Context, sts *v1.Stat
 func (r *StsController) ScaleUpSTS(ctx context.Context, sts *v1.StatefulSet) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Scaling up the StatefulSet")
-	oldReplica := sts.Annotations[ReplicaAnnotationKey]
+	oldReplica := sts.Annotations[constants.ReplicaAnnotationKey]
 	replicaCount, err := strconv.Atoi(oldReplica)
 	if err != nil {
 		logger.Error(err, "Error converting old replica count to integer")
@@ -206,13 +182,13 @@ func (r *StsController) Reconcile(ctx context.Context, request reconcile.Request
 	}
 
 	if !r.HasUnMigratedVolumes(ctx, sts) &&
-		(sts.Annotations[AnnotationKEY] != Migrated &&
-			sts.Annotations[AnnotationKEY] != MigrationInProgress) {
+		(sts.Annotations[constants.AnnotationKEY] != constants.Migrated &&
+			sts.Annotations[constants.AnnotationKEY] != constants.MigrationInProgress) {
 		goto ReturnResult
 	}
 
-	switch sts.Annotations[AnnotationKEY] {
-	case Enabled:
+	switch sts.Annotations[constants.AnnotationKEY] {
+	case constants.Enabled:
 		logger.Info("Scaling down the StatefulSet")
 		err = r.ScaleDownSTS(ctx, sts)
 		if err != nil {
@@ -220,9 +196,9 @@ func (r *StsController) Reconcile(ctx context.Context, request reconcile.Request
 			goto ReturnResult
 		}
 		message = "Scaled down the StatefulSet"
-		annotationValue = Progress
+		annotationValue = constants.Progress
 		goto ReturnResult
-	case Progress:
+	case constants.Progress:
 		logger.Info("Updating annotations for volumes of the StatefulSet")
 		err = r.UpdateVolumeAnnotations(ctx, sts)
 		if err != nil {
@@ -230,28 +206,28 @@ func (r *StsController) Reconcile(ctx context.Context, request reconcile.Request
 			goto ReturnResult
 		}
 		message = "Updated annotations for volumes of the StatefulSet"
-		annotationValue = MigrationInProgress
+		annotationValue = constants.MigrationInProgress
 		goto ReturnResult
-	case MigrationInProgress:
+	case constants.MigrationInProgress:
 		logger.Info("Waiting for the Volumes to be migrated")
 		err = r.WaitForVolumeMigration(ctx, sts)
 		if err != nil {
 			result.RequeueAfter = 60 * time.Second
-			annotationValue = MigrationInProgress
+			annotationValue = constants.MigrationInProgress
 			message = "StatefulSet reconciled after 1 minute"
 		} else {
 			message = "StatefulSet reconciled"
-			annotationValue = Migrated
+			annotationValue = constants.Migrated
 		}
 		goto ReturnResult
-	case Migrated:
+	case constants.Migrated:
 		logger.Info("Scaling up the StatefulSet")
 		err = r.ScaleUpSTS(ctx, sts)
 		if err != nil {
 			message = "Error scaling up the StatefulSet"
 			result.RequeueAfter = 60 * time.Second
 		} else {
-			annotationValue = Enabled
+			annotationValue = constants.Enabled
 			message = "StatefulSet scaled up"
 		}
 		goto ReturnResult
@@ -264,7 +240,7 @@ ReturnResult:
 	}
 	if annotationValue != "" {
 		ensureAnnotations(sts)
-		sts.Annotations[AnnotationKEY] = annotationValue
+		sts.Annotations[constants.AnnotationKEY] = annotationValue
 		err = r.Update(ctx, sts)
 	}
 	return result, err
@@ -275,6 +251,6 @@ ReturnResult:
 func (r *StsController) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.StatefulSet{}).
-		WithEventFilter(StsPredicate()).
+		WithEventFilter(predicates.StsPredicate()).
 		Complete(r)
 }

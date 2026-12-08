@@ -5,26 +5,17 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/predicates"
 	v1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-)
-
-const (
-	AnnotationKEY        = "gke.gen4.np.codeamenity.in/migrate"
-	ReplicaAnnotationKey = "gke.gen4.np.codeamenity.in/replica"
-	Enabled              = "enabled"
-	MigrationInProgress  = "migration-in-progress"
-	Migrated             = "migrated"
-	Progress             = "progress"
 )
 
 // DeploymentController reconciles Deployment objects to manage storage class migrations
@@ -120,28 +111,18 @@ func (r *DeploymentController) ScaleDownDeployment(ctx context.Context, deployme
 	logger.Info("Updating the replicated annotation if replica count is greater than 0")
 	if deployment.Spec.Replicas != nil && *deployment.Spec.Replicas != 0 {
 		ensureAnnotations(deployment)
-		deployment.Annotations[ReplicaAnnotationKey] = fmt.Sprintf("%d", *deployment.Spec.Replicas)
+		deployment.Annotations[constants.ReplicaAnnotationKey] = fmt.Sprintf("%d", *deployment.Spec.Replicas)
 	}
 
 	logger.Info("Scaling down the deployment")
 	deployment.Spec.Replicas = new(int32)
 
 	logger.Info("Updating the tolerations to be added to the deployment")
-	currentTOLERATIONS := deployment.Spec.Template.Spec.Tolerations
-	tolerationSTRING := os.Getenv("TOLERATIONS")
-	if tolerationSTRING == "" {
-		logger.Error(nil, "TOLERATIONS environment variable is not set")
-		return fmt.Errorf("TOLERATIONS environment variable is not set")
-	}
-
-	tolerationOBJECTS, err := GetTolerationObject(tolerationSTRING)
-	if err != nil {
+	if err := addTolerations(&deployment.Spec.Template.Spec); err != nil {
+		logger.Error(err, "Failed to add tolerations")
 		return err
 	}
-	currentTOLERATIONS = append(currentTOLERATIONS, tolerationOBJECTS...)
-	deployment.Spec.Template.Spec.Tolerations = currentTOLERATIONS
-	err = r.Update(ctx, deployment)
-	return err
+	return r.Update(ctx, deployment)
 }
 
 // ScaleUpDeployment restores a deployment to its original replica count after migration completes.
@@ -161,7 +142,7 @@ func (r *DeploymentController) ScaleDownDeployment(ctx context.Context, deployme
 func (r *DeploymentController) ScaleUpDeployment(ctx context.Context, deployment *v1.Deployment) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Scaling up the deployment")
-	oldReplica := deployment.Annotations[ReplicaAnnotationKey]
+	oldReplica := deployment.Annotations[constants.ReplicaAnnotationKey]
 	replicaCount, err := strconv.Atoi(oldReplica)
 	if err != nil {
 		logger.Error(err, "Error converting old replica count to integer")
@@ -197,21 +178,9 @@ func (r *DeploymentController) UpdateVolumeAnnotations(ctx context.Context, depl
 	logger.Info("Updating the volume annotations")
 	for _, volume := range deployment.Spec.Template.Spec.Volumes {
 		if volume.PersistentVolumeClaim != nil {
-			pvcObjectKey := client.ObjectKey{Name: volume.PersistentVolumeClaim.ClaimName, Namespace: deployment.Namespace}
-			var pvc corev1.PersistentVolumeClaim
-			if err := r.APIReader.Get(ctx, pvcObjectKey, &pvc); err != nil {
+			key := client.ObjectKey{Name: volume.PersistentVolumeClaim.ClaimName, Namespace: deployment.Namespace}
+			if err := enableOldClassPVC(ctx, r.APIReader, r.Client, key, storageClassNames); err != nil {
 				return err
-			}
-			for scName := range strings.SplitSeq(storageClassNames, ",") {
-				if pvc.Spec.StorageClassName != nil && strings.TrimSpace(scName) == *pvc.Spec.StorageClassName {
-					if _, exists := pvc.Annotations[AnnotationKEY]; !exists {
-						logger.Info("Adding annotation to PVC", "pvc", pvcObjectKey)
-						if err := enablePVCMigration(ctx, r.APIReader, r.Client, pvcObjectKey); err != nil {
-							return err
-						}
-						break
-					}
-				}
 			}
 		}
 	}
@@ -287,13 +256,13 @@ func (r *DeploymentController) Reconcile(
 	}
 
 	if !r.HasUnMigratedVolumes(ctx, deployment) &&
-		(deployment.Annotations[AnnotationKEY] != Migrated &&
-			deployment.Annotations[AnnotationKEY] != MigrationInProgress) {
+		(deployment.Annotations[constants.AnnotationKEY] != constants.Migrated &&
+			deployment.Annotations[constants.AnnotationKEY] != constants.MigrationInProgress) {
 		goto returnResult
 	}
 
-	switch deployment.Annotations[AnnotationKEY] {
-	case Enabled:
+	switch deployment.Annotations[constants.AnnotationKEY] {
+	case constants.Enabled:
 		err = r.ScaleDownDeployment(ctx, deployment)
 		if err != nil {
 			message = "Error scaling down the deployment"
@@ -301,36 +270,36 @@ func (r *DeploymentController) Reconcile(
 			goto returnResult
 		}
 		message = "Deployment scaled down"
-		annotationValue = Progress
+		annotationValue = constants.Progress
 		goto returnResult
-	case Progress:
+	case constants.Progress:
 		err = r.UpdateVolumeAnnotations(ctx, deployment)
 		if err != nil {
 			message = "Error updating volume annotations"
 			result.RequeueAfter = 60 * time.Second
 			goto returnResult
 		}
-		annotationValue = Migrated
+		annotationValue = constants.Migrated
 		message = "Volume annotations updated"
 		goto returnResult
-	case MigrationInProgress:
+	case constants.MigrationInProgress:
 		err = r.WaitForVolumeMigration(ctx, deployment)
 		if err != nil {
 			result.RequeueAfter = 60 * time.Second
-			annotationValue = MigrationInProgress
+			annotationValue = constants.MigrationInProgress
 			message = "Deployment reconciled after 1 minute"
 		} else {
 			message = "Deployment reconciled"
-			annotationValue = Migrated
+			annotationValue = constants.Migrated
 		}
 		goto returnResult
-	case Migrated:
+	case constants.Migrated:
 		err = r.ScaleUpDeployment(ctx, deployment)
 		if err != nil {
 			message = "Error scaling up the deployment"
 			result.RequeueAfter = 60 * time.Second
 		} else {
-			annotationValue = Enabled
+			annotationValue = constants.Enabled
 			message = "Deployment scaled up"
 		}
 		goto returnResult
@@ -342,7 +311,7 @@ returnResult:
 	if err == nil {
 		if annotationValue != "" {
 			ensureAnnotations(deployment)
-			deployment.Annotations[AnnotationKEY] = annotationValue
+			deployment.Annotations[constants.AnnotationKEY] = annotationValue
 		}
 		err = r.Update(ctx, deployment)
 	}
@@ -368,6 +337,6 @@ func (r *DeploymentController) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1.Deployment{}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
-		WithEventFilter(DeploymentPredicate()).
+		WithEventFilter(predicates.DeploymentPredicate()).
 		Complete(r)
 }

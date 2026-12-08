@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	"github.com/vishnu-chegondi/gke-gen4-np-migrator/controllers/constants"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,30 +19,34 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// PVCAnnotationKey is the annotation key used to store PVC metadata in VolumeSnapshot objects.
-const PVCAnnotationKey = "gke.gen4.np.codeamenity.in/pvc"
-
 func ensureAnnotations(obj metav1.Object) {
 	if obj.GetAnnotations() == nil {
 		obj.SetAnnotations(make(map[string]string))
 	}
 }
 
-// enablePVCMigration requests migration for a PVC using only the client operations
-// this behavior needs, keeping it independent from either workload controller.
-func enablePVCMigration(ctx context.Context, reader client.Reader, writer client.Writer, key client.ObjectKey) error {
+// enableOldClassPVC marks the PVC for migration when its storage class is in the
+// comma-separated classes list and it has no migration annotation yet. It returns
+// an error if the PVC cannot be read or updated.
+func enableOldClassPVC(ctx context.Context, reader client.Reader, writer client.Writer,
+	key client.ObjectKey, classes string,
+) error {
 	var pvc v1.PersistentVolumeClaim
 	if err := reader.Get(ctx, key, &pvc); err != nil {
 		return err
 	}
-	if pvc.Annotations == nil {
-		pvc.Annotations = make(map[string]string)
-	}
-	if _, exists := pvc.Annotations[AnnotationKEY]; exists {
+	if _, exists := pvc.Annotations[constants.AnnotationKEY]; exists || pvc.Spec.StorageClassName == nil {
 		return nil
 	}
-	pvc.Annotations[AnnotationKEY] = Enabled
-	return writer.Update(ctx, &pvc)
+	for sc := range strings.SplitSeq(classes, ",") {
+		if strings.TrimSpace(sc) == *pvc.Spec.StorageClassName {
+			log.FromContext(ctx).Info("Adding annotation to PVC", "pvc", key)
+			ensureAnnotations(&pvc)
+			pvc.Annotations[constants.AnnotationKEY] = constants.Enabled
+			return writer.Update(ctx, &pvc)
+		}
+	}
+	return nil
 }
 
 // IsPVCINOLDStorageClass reports whether the named PVC should be treated as
@@ -65,7 +70,8 @@ func IsPVCINOLDStorageClass(ctx context.Context, apiReader client.Reader, pvcNam
 		return false
 	}
 	for scName := range strings.SplitSeq(oldStorageClasses, ",") {
-		if strings.TrimSpace(scName) == *pvc.Spec.StorageClassName && pvc.Annotations[AnnotationKEY] != Enabled {
+		if strings.TrimSpace(scName) == *pvc.Spec.StorageClassName &&
+			pvc.Annotations[constants.AnnotationKEY] != constants.Enabled {
 			logger.Info("PVC is in the old storage class", "pvc", pvcNamespacedName.Name)
 			return true
 		}
@@ -88,7 +94,7 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 	}
 
 	// Check if PVC already exists
-	err = yaml.Unmarshal([]byte(snapshot.Annotations[PVCAnnotationKey]), &oldPVCObject)
+	err = yaml.Unmarshal([]byte(snapshot.Annotations[constants.PVCAnnotationKey]), &oldPVCObject)
 	if err != nil {
 		return err
 	}
@@ -120,10 +126,8 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 	newPVCObjectMetadata.ResourceVersion = ""
 	newPVCObjectMetadata.UID = ""
 	newPVCObjectMetadata.CreationTimestamp = metav1.Time{}
-	if newPVCObjectMetadata.Annotations == nil {
-		newPVCObjectMetadata.Annotations = make(map[string]string)
-	}
-	newPVCObjectMetadata.Annotations[AnnotationKEY] = Enabled
+	ensureAnnotations(newPVCObjectMetadata)
+	newPVCObjectMetadata.Annotations[constants.AnnotationKEY] = constants.Enabled
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bind-completed")
 	delete(newPVCObjectMetadata.Annotations, "pv.kubernetes.io/bound-by-controller")
 	delete(newPVCObjectMetadata.Annotations, "volume.beta.kubernetes.io/storage-provisioner")
@@ -136,10 +140,6 @@ func (r *SnapshotController) CreateNewPVC(ctx context.Context, snapshot *snapsho
 		Spec:       *newSpec,
 	}
 
-	logger.Info("Creating new PVC", "pvc", newPVC)
-	err = r.Create(ctx, &newPVC)
-	if err != nil {
-		return err
-	}
-	return nil
+	logger.Info("Creating new PVC", "pvc", newPVC.Name)
+	return r.Create(ctx, &newPVC)
 }
