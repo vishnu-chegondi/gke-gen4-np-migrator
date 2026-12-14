@@ -2,6 +2,7 @@ apiVersion: v2
 name: gke-gen4-np-migrator
 description: A Helm chart to distribute gke-gen4-np-migrator
 type: application
+icon: https://raw.githubusercontent.com/kubernetes/kubernetes/master/logo/logo.svg
 
 version: 0.1.0
 appVersion: "0.1.0"
