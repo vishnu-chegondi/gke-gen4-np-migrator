@@ -1,0 +1,62 @@
+name: GKE Infra
+
+on:
+  workflow_dispatch:
+    inputs:
+      cluster_name:
+        description: "GKE cluster name (default: gke-test-infra-<6 digit random>)"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  apply:
+    name: Terraform apply
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Clone this repo (tfvars)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Clone gke_infra
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: vishnu-chegondi/gke_infra
+          token: ${{ secrets.GKE_INFRA_TOKEN || github.token }}
+          path: gke_infra
+          persist-credentials: false
+
+      - name: Use GCS backend
+        run: cp .github/terraform/backend_override.tf gke_infra/backend_override.tf
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Terraform init
+        working-directory: gke_infra
+        run: terraform init -input=false -reconfigure
+
+      - name: Terraform apply
+        working-directory: gke_infra
+        env:
+          INPUT_CLUSTER_NAME: ${{ inputs.cluster_name }}
+        run: |
+          CLUSTER_NAME="${INPUT_CLUSTER_NAME:-gke-test-infra-$(shuf -i 100000-999999 -n 1)}"
+          echo "Using cluster name: ${CLUSTER_NAME}"
+          terraform apply -input=false -auto-approve \
+            -var-file="${GITHUB_WORKSPACE}/.github/terraform/gke.tfvars" \
+            -var="name=${CLUSTER_NAME}"
