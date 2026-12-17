@@ -6,33 +6,97 @@ on:
 
 permissions: {}
 
+# The Terraform state is shared, so only one e2e cluster can exist at a time.
+concurrency:
+  group: gke-infra-e2e
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT: stray-development
+  GCP_REGION: us-central1
+  GAR_REPOSITORY: gke-gen4-np-migrator
+
 jobs:
   test-e2e:
     permissions:
       contents: read
-    name: Run on Ubuntu
+      id-token: write
+    name: Run on GKE
     runs-on: ubuntu-latest
+    env:
+      CLUSTER_NAME: e2e-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
+      - name: Clone gke_infra
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: vishnu-chegondi/gke_infra
+          ssh-key: ${{ secrets.GKE_INFRA_DEPLOY_KEY }}
+          path: gke_infra
+          persist-credentials: false
+
+      - name: Use GCS backend
+        run: cp .github/terraform/backend_override.tf gke_infra/backend_override.tf
+
       - name: Setup Go
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
 
-      - name: Install the latest version of kind
-        run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
-          chmod +x ./kind
-          sudo mv ./kind /usr/local/bin/kind
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
-      - name: Verify kind installation
-        run: kind version
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Terraform init
+        working-directory: gke_infra
+        run: terraform init -input=false -reconfigure
+
+      - name: Create GKE cluster
+        working-directory: gke_infra
+        run: |
+          terraform apply -input=false -auto-approve \
+            -var-file="${GITHUB_WORKSPACE}/.github/terraform/gke.tfvars" \
+            -var="name=${CLUSTER_NAME}"
+
+      - name: Configure kubectl and image registry
+        run: |
+          gcloud container clusters get-credentials "${CLUSTER_NAME}" \
+            --region "${GCP_REGION}" --project "${GCP_PROJECT}" \
+            || gcloud container clusters get-credentials "${CLUSTER_NAME}" \
+              --zone "${GCP_REGION}-b" --project "${GCP_PROJECT}"
+          gcloud artifacts repositories describe "${GAR_REPOSITORY}" \
+            --location "${GCP_REGION}" --project "${GCP_PROJECT}" >/dev/null 2>&1 \
+            || gcloud artifacts repositories create "${GAR_REPOSITORY}" \
+              --repository-format=docker --location "${GCP_REGION}" --project "${GCP_PROJECT}"
+          gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
       - name: Running Test e2e
         run: |
           go mod tidy
-#          make test-e2e
+          export E2E_MANAGER_IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/${GAR_REPOSITORY}/manager:${GITHUB_SHA}"
+          make test-e2e-existing
+
+      - name: Terraform destroy
+        if: always()
+        working-directory: gke_infra
+        run: |
+          terraform destroy -input=false -auto-approve \
+            -var-file="${GITHUB_WORKSPACE}/.github/terraform/gke.tfvars" \
+            -var="name=${CLUSTER_NAME}"

@@ -90,6 +90,10 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
 	$(MAKE) cleanup-test-e2e
 
+.PHONY: test-e2e-existing
+test-e2e-existing: manifests generate fmt vet ## Run e2e tests against the current kubeconfig cluster (requires E2E_MANAGER_IMAGE, a pushable registry image).
+	E2E_USE_EXISTING_CLUSTER=true go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout 30m
+
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	@$(KIND) delete cluster --name $(KIND_CLUSTER)
