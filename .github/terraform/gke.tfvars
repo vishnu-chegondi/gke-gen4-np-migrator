@@ -11,6 +11,16 @@ helm_namespace     = "web"
 
 helm_values = {
   replicaCount = 2
+
+  # Bitnami moved its free, older images to the bitnamilegacy Docker Hub org.
+  global = {
+    security = {
+      allowInsecureImages = true
+    }
+  }
+  image = {
+    repository = "bitnamilegacy/nginx"
+  }
   service = {
     type = "ClusterIP"
   }
